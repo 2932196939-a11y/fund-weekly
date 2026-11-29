@@ -910,6 +910,7 @@
             <div class="form-group" style="margin-bottom:6px;">
               <label class="form-label">
                 <span>净值与近一年区间（选填，填齐实时重算）</span>
+                <span class="form-hint" id="navAutoFillHint" style="color:var(--primary);"></span>
               </label>
               <div class="grid-3">
                 <div>
@@ -1037,6 +1038,10 @@
               <h3 class="card-title">按周分组历史明细</h3>
               <p class="card-subtitle">缺记录的基金自动排在每周最后</p>
             </div>
+          </div>
+          <div class="form-group" style="margin-bottom:10px;">
+            <label class="form-hint" for="historyWeekSelect" style="display:block;margin-bottom:4px;">选择查看周次</label>
+            <select id="historyWeekSelect" class="select"></select>
           </div>
           <div class="sort-bar">
             <div class="sort-group">
@@ -1266,8 +1271,11 @@
         sortMetric: 'weeklyReturn', // 'weeklyReturn' | 'holdingReturn'
         sortDir: 'desc',            // 'desc' | 'asc'
         selectedWeek: null,         // weekStart string
+        historyWeekFilter: '',      // '' = all weeks, or specific weekStart
         inspectorFunds: null,       // null = all selected funds in week; array of fundNames = overlapping dots
         inspectorScopeAll: false,
+        navMinAutoFilled: false,
+        navMaxAutoFilled: false,
 
         // Single-fund NAV tab
         navFund: '',
@@ -1637,13 +1645,74 @@
         }
       }
 
+      function getLatestNavBounds(fundName, beforeWeekStart) {
+        if (!fundName) return null;
+        const candidates = state.records
+          .filter(r => r.fundName === fundName && (r.navMin !== null || r.navMax !== null))
+          .sort((a, b) => b.weekStart.localeCompare(a.weekStart));
+        if (candidates.length === 0) return null;
+        if (beforeWeekStart) {
+          const prior = candidates.find(r => r.weekStart < beforeWeekStart);
+          if (prior) return prior;
+        }
+        return candidates[0];
+      }
+
+      function maybeAutoFillNavBounds(forceReplaceAuto) {
+        const fundName = document.getElementById('inputFundName').value.trim();
+        const mon = getMondayStr(document.getElementById('inputDate').value);
+        const minEl = document.getElementById('inputNavMin');
+        const maxEl = document.getElementById('inputNavMax');
+        const hintEl = document.getElementById('navAutoFillHint');
+        if (!fundName) {
+          if (hintEl) hintEl.textContent = '';
+          return;
+        }
+        const latest = getLatestNavBounds(fundName, mon);
+        if (!latest) {
+          if (forceReplaceAuto) {
+            if (state.navMinAutoFilled) { minEl.value = ''; state.navMinAutoFilled = false; }
+            if (state.navMaxAutoFilled) { maxEl.value = ''; state.navMaxAutoFilled = false; }
+          }
+          if (hintEl) hintEl.textContent = '';
+          updateNavPreview();
+          return;
+        }
+        let filledAny = false;
+        if (latest.navMin !== null && (String(minEl.value).trim() === '' || (forceReplaceAuto && state.navMinAutoFilled))) {
+          minEl.value = String(latest.navMin);
+          state.navMinAutoFilled = true;
+          filledAny = true;
+        }
+        if (latest.navMax !== null && (String(maxEl.value).trim() === '' || (forceReplaceAuto && state.navMaxAutoFilled))) {
+          maxEl.value = String(latest.navMax);
+          state.navMaxAutoFilled = true;
+          filledAny = true;
+        }
+        if (filledAny && hintEl) {
+          hintEl.textContent = `已自动填入 ${latest.weekStart} 周高低净值`;
+        }
+        updateNavPreview();
+      }
+
       function checkExistingForForm() {
         const mon = getMondayStr(document.getElementById('inputDate').value);
         const fundName = document.getElementById('inputFundName').value.trim();
         if (!mon || !fundName) return;
         const existing = state.records.find(r => r.weekStart === mon && r.fundName === fundName);
-        if (existing && state.editingId !== existing.id) {
-          loadRecordIntoForm(existing, false);
+        if (existing) {
+          if (state.editingId !== existing.id) {
+            loadRecordIntoForm(existing, false);
+          }
+        } else {
+          // Switching to a new week for this fund: exit edit mode if we were editing another record
+          if (state.editingId) {
+            state.editingId = null;
+            document.getElementById('editModeBanner').classList.remove('visible');
+            document.getElementById('btnSaveRecord').textContent = '保存本周记录';
+            document.getElementById('btnDeleteRecord').style.display = 'none';
+          }
+          maybeAutoFillNavBounds(true);
         }
       }
 
@@ -1656,6 +1725,9 @@
         document.getElementById('inputNavMin').value = rec.navMin !== null ? rec.navMin : '';
         document.getElementById('inputNavMax').value = rec.navMax !== null ? rec.navMax : '';
         document.getElementById('inputNavCurrent').value = rec.navCurrent !== null ? rec.navCurrent : '';
+        state.navMinAutoFilled = false;
+        state.navMaxAutoFilled = false;
+        document.getElementById('navAutoFillHint').textContent = '';
         updateWeekBadge();
         updateNavPreview();
 
@@ -1681,6 +1753,9 @@
         document.getElementById('inputNavMin').value = '';
         document.getElementById('inputNavMax').value = '';
         document.getElementById('inputNavCurrent').value = '';
+        state.navMinAutoFilled = false;
+        state.navMaxAutoFilled = false;
+        document.getElementById('navAutoFillHint').textContent = '';
         document.getElementById('editModeBanner').classList.remove('visible');
         document.getElementById('btnSaveRecord').textContent = '保存本周记录';
         document.getElementById('btnDeleteRecord').style.display = 'none';
@@ -2051,6 +2126,21 @@
         document.getElementById('btnSortNavPos').classList.toggle('active', state.sortMetric === 'navPosition');
         document.getElementById('btnSortDir').textContent = state.sortDir === 'desc' ? '从高到低 ↓' : '从低到高 ↑';
 
+        // Populate week selector for weekly grouped history
+        const weekSelEl = document.getElementById('historyWeekSelect');
+        if (state.historyWeekFilter && !weeksDesc.includes(state.historyWeekFilter)) {
+          state.historyWeekFilter = '';
+        }
+        if (weeksDesc.length === 0) {
+          weekSelEl.innerHTML = '<option value="">暂无可选周次</option>';
+        } else {
+          const optsHtml = [
+            `<option value="" ${state.historyWeekFilter === '' ? 'selected' : ''}>全部周次（共 ${weeksDesc.length} 周）</option>`,
+            ...weeksDesc.map(w => `<option value="${w}" ${state.historyWeekFilter === w ? 'selected' : ''}>${formatWeekRange(w)}</option>`)
+          ];
+          weekSelEl.innerHTML = optsHtml.join('');
+        }
+
         // Render weekly grouped history
         const histEl = document.getElementById('weeklyHistoryContainer');
         if (weeksDesc.length === 0 || state.selectedFunds.length === 0) {
@@ -2058,7 +2148,8 @@
           return;
         }
 
-        histEl.innerHTML = weeksDesc.map(w => {
+        const displayWeeks = state.historyWeekFilter ? [state.historyWeekFilter] : weeksDesc;
+        histEl.innerHTML = displayWeeks.map(w => {
           const sortedFunds = sortFundsForWeek(state.selectedFunds, w, recordsByFundWeek);
           const isHl = state.selectedWeek === w;
           const rowsHtml = sortedFunds.map(f => {
@@ -2648,9 +2739,21 @@
           renderEntryTab();
         });
 
-        // Live NAV range position calculation
-        ['inputNavMin', 'inputNavMax', 'inputNavCurrent'].forEach(id => {
-          document.getElementById(id).addEventListener('input', updateNavPreview);
+        // Live NAV range position calculation & auto-fill previous 1Y high/low when entering current NAV
+        document.getElementById('inputNavMin').addEventListener('input', () => {
+          state.navMinAutoFilled = false;
+          updateNavPreview();
+        });
+        document.getElementById('inputNavMax').addEventListener('input', () => {
+          state.navMaxAutoFilled = false;
+          updateNavPreview();
+        });
+        document.getElementById('inputNavCurrent').addEventListener('input', () => {
+          if (document.getElementById('inputNavCurrent').value.trim() !== '') {
+            maybeAutoFillNavBounds(false);
+          } else {
+            updateNavPreview();
+          }
         });
 
         // Save / Update Record
@@ -2816,6 +2919,10 @@
           renderCompareTab();
         };
 
+        document.getElementById('historyWeekSelect').addEventListener('change', (e) => {
+          state.historyWeekFilter = e.target.value;
+          renderCompareTab();
+        });
         document.getElementById('btnSortWeekly').addEventListener('click', () => setSortMetric('weeklyReturn'));
         document.getElementById('btnSortHolding').addEventListener('click', () => setSortMetric('holdingReturn'));
         document.getElementById('btnSortNavPos').addEventListener('click', () => setSortMetric('navPosition'));
