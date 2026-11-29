@@ -1101,6 +1101,24 @@
           </div>
           <div id="navInspectorBody"></div>
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">单基金周涨/跌幅历史排名</h3>
+              <p class="card-subtitle">按该基金全部历史周分开统计涨幅榜与跌幅榜</p>
+            </div>
+          </div>
+          <div id="rankSummaryBar" class="legend-row" style="margin-bottom:10px;"></div>
+          <div class="sort-bar" style="margin-bottom:10px;">
+            <div class="sort-group">
+              <button type="button" class="pill-btn active" id="btnRankViewTime">按时间</button>
+              <button type="button" class="pill-btn" id="btnRankViewGain">涨幅榜</button>
+              <button type="button" class="pill-btn" id="btnRankViewLoss">跌幅榜</button>
+            </div>
+          </div>
+          <div id="singleFundRankList"></div>
+        </div>
       </section>
 
       <!-- ==================== TAB 4: 管理与备份 ==================== -->
@@ -1253,7 +1271,8 @@
 
         // Single-fund NAV tab
         navFund: '',
-        navSelectedWeek: null
+        navSelectedWeek: null,
+        rankViewMode: 'time' // 'time' | 'gain' | 'loss'
       };
 
       // ==================== Date & Week Helpers ====================
@@ -1389,6 +1408,71 @@
           b = Math.round(8 + (38 - 8) * k);
         }
         return `rgb(${r}, ${g}, ${b})`;
+      }
+
+      // ==================== Single-Fund Weekly Gain/Loss Ranking ====================
+      function computeFundWeeklyRanks(fundName) {
+        const recs = state.records.filter(r => r.fundName === fundName && r.weeklyReturn !== null && Number.isFinite(r.weeklyReturn));
+        const gains = recs.filter(r => r.weeklyReturn > 0).sort((a, b) => b.weeklyReturn - a.weeklyReturn);
+        const losses = recs.filter(r => r.weeklyReturn < 0).sort((a, b) => a.weeklyReturn - b.weeklyReturn);
+        const byWeek = new Map();
+
+        let prevVal = null;
+        let prevRank = 0;
+        gains.forEach((r, idx) => {
+          const rank = (prevVal !== null && Math.abs(r.weeklyReturn - prevVal) < 1e-9) ? prevRank : (idx + 1);
+          prevVal = r.weeklyReturn;
+          prevRank = rank;
+          byWeek.set(r.weekStart, {
+            type: 'gain',
+            rank,
+            total: gains.length,
+            shortLabel: `涨幅第${rank}`,
+            fullLabel: `周涨幅第 ${rank} 名（共 ${gains.length} 个上涨周）`
+          });
+        });
+
+        prevVal = null;
+        prevRank = 0;
+        losses.forEach((r, idx) => {
+          const rank = (prevVal !== null && Math.abs(r.weeklyReturn - prevVal) < 1e-9) ? prevRank : (idx + 1);
+          prevVal = r.weeklyReturn;
+          prevRank = rank;
+          byWeek.set(r.weekStart, {
+            type: 'loss',
+            rank,
+            total: losses.length,
+            shortLabel: `跌幅第${rank}`,
+            fullLabel: `周跌幅第 ${rank} 名（共 ${losses.length} 个下跌周）`
+          });
+        });
+
+        recs.filter(r => r.weeklyReturn === 0).forEach(r => {
+          byWeek.set(r.weekStart, {
+            type: 'flat',
+            rank: null,
+            total: 0,
+            shortLabel: '平盘',
+            fullLabel: '平盘（0.00%）'
+          });
+        });
+
+        return {
+          byWeek,
+          totalWeeks: recs.length,
+          gainCount: gains.length,
+          lossCount: losses.length,
+          flatCount: recs.length - gains.length - losses.length,
+          maxGain: gains.length ? gains[0] : null,
+          maxLoss: losses.length ? losses[0] : null
+        };
+      }
+
+      function renderRankBadgeHtml(rankInfo, full) {
+        if (!rankInfo) return '';
+        const text = full ? rankInfo.fullLabel : rankInfo.shortLabel;
+        const cls = rankInfo.type === 'gain' ? 'badge-red' : (rankInfo.type === 'loss' ? 'badge-green' : 'badge-gray');
+        return `<span class="badge ${cls}">${escapeHtml(text)}</span>`;
       }
 
       // ==================== Fund Style & Persistence ====================
@@ -1631,8 +1715,15 @@
           return;
         }
 
+        const rankCache = new Map();
+        const getRank = (fn, ws) => {
+          if (!rankCache.has(fn)) rankCache.set(fn, computeFundWeeklyRanks(fn));
+          return rankCache.get(fn).byWeek.get(ws) || null;
+        };
+
         recentEl.innerHTML = sorted.slice(0, 8).map(r => {
           const pos = calcNavPosition(r.navMin, r.navMax, r.navCurrent);
+          const rInfo = getRank(r.fundName, r.weekStart);
           const navHint = pos.pct !== null
             ? `净值 ${fmtNav(r.navCurrent)} · 区间 ${pos.label}`
             : (r.navCurrent !== null ? `净值 ${fmtNav(r.navCurrent)}` : '未填净值');
@@ -1642,6 +1733,7 @@
                 <div class="week-row-name">
                   <span>${escapeHtml(r.fundName)}</span>
                   ${renderFundMarkerSvg(r.fundName)}
+                  ${renderRankBadgeHtml(rInfo, false)}
                 </div>
                 <div class="week-row-sub">${formatWeekRange(r.weekStart)} · ${escapeHtml(navHint)}</div>
               </div>
@@ -1875,6 +1967,12 @@
         renderMultiFundChart('chartWeeklyWrap', 'weeklyReturn', weeksAsc, recordsByFundWeek);
         renderMultiFundChart('chartHoldingWrap', 'holdingReturn', weeksAsc, recordsByFundWeek);
 
+        const fundRankCache = new Map();
+        const getFundWeekRank = (fn, ws) => {
+          if (!fundRankCache.has(fn)) fundRankCache.set(fn, computeFundWeeklyRanks(fn));
+          return fundRankCache.get(fn).byWeek.get(ws) || null;
+        };
+
         // Render Dot Inspector
         const inspEl = document.getElementById('dotInspector');
         if (state.selectedWeek && state.selectedFunds.length > 0) {
@@ -1903,6 +2001,8 @@
             }
             const hasNav = rec.navMin !== null || rec.navMax !== null || rec.navCurrent !== null;
             const pos = calcNavPosition(rec.navMin, rec.navMax, rec.navCurrent);
+            const rInfo = getFundWeekRank(f, state.selectedWeek);
+            const rankLineHtml = rInfo ? `<div style="margin-top:6px;">${renderRankBadgeHtml(rInfo, true)}</div>` : '';
             const navHtml = hasNav ? `
               <div class="nav-detail-strip">
                 <span>近一年最低：<b>${fmtNav(rec.navMin)}</b></span>
@@ -1930,6 +2030,7 @@
                     <span class="metric-v ${valClass(rec.holdingReturn)}">${fmtPct(rec.holdingReturn, true)}</span>
                   </div>
                 </div>
+                ${rankLineHtml}
                 ${navHtml}
               </div>
             `;
@@ -1978,6 +2079,7 @@
               `;
             }
             const pos = calcNavPosition(rec.navMin, rec.navMax, rec.navCurrent);
+            const rInfo = getFundWeekRank(f, w);
             const subNav = pos.pct !== null
               ? `净值 ${fmtNav(rec.navCurrent)} · 区间 ${pos.label}`
               : (rec.navCurrent !== null ? `净值 ${fmtNav(rec.navCurrent)}` : '');
@@ -1987,6 +2089,7 @@
                   <div class="week-row-name">
                     <span>${escapeHtml(f)}</span>
                     ${renderFundMarkerSvg(f)}
+                    ${renderRankBadgeHtml(rInfo, false)}
                   </div>
                   ${subNav ? `<div class="week-row-sub">${escapeHtml(subNav)}</div>` : ''}
                 </div>
@@ -2026,10 +2129,12 @@
           sel.innerHTML = '<option value="">暂无基金记录</option>';
           document.getElementById('chartNavWrap').innerHTML = '<div class="chart-empty">请先录入带净值的基金记录</div>';
           document.getElementById('navDotInspector').style.display = 'none';
+          renderSingleFundRankCard();
           return;
         }
 
         sel.innerHTML = allFunds.map(f => `<option value="${escapeHtml(f)}" ${f === state.navFund ? 'selected' : ''}>${escapeHtml(f)}</option>`).join('');
+        renderSingleFundRankCard();
 
         const filtered = getFilteredRecords()
           .filter(r => r.fundName === state.navFund && (r.navCurrent !== null || r.navMin !== null || r.navMax !== null))
@@ -2175,6 +2280,77 @@
         } else {
           navInsp.style.display = 'none';
         }
+      }
+
+      function renderSingleFundRankCard() {
+        const sumEl = document.getElementById('rankSummaryBar');
+        const listEl = document.getElementById('singleFundRankList');
+        document.getElementById('btnRankViewTime').classList.toggle('active', state.rankViewMode === 'time');
+        document.getElementById('btnRankViewGain').classList.toggle('active', state.rankViewMode === 'gain');
+        document.getElementById('btnRankViewLoss').classList.toggle('active', state.rankViewMode === 'loss');
+
+        if (!state.navFund) {
+          sumEl.innerHTML = '';
+          listEl.innerHTML = '<div class="chart-empty" style="height:90px;">暂无基金记录</div>';
+          return;
+        }
+
+        const rankData = computeFundWeeklyRanks(state.navFund);
+        if (rankData.totalWeeks === 0) {
+          sumEl.innerHTML = '';
+          listEl.innerHTML = '<div class="chart-empty" style="height:90px;">该基金暂无周涨跌幅记录</div>';
+          return;
+        }
+
+        const maxG = rankData.maxGain ? `最大周涨 ${fmtPct(rankData.maxGain.weeklyReturn, true)}` : '暂无上涨周';
+        const maxL = rankData.maxLoss ? `最大周跌 ${fmtPct(rankData.maxLoss.weeklyReturn, true)}` : '暂无下跌周';
+        sumEl.innerHTML = `
+          <span class="badge badge-gray">共 ${rankData.totalWeeks} 周</span>
+          <span class="badge badge-red">上涨 ${rankData.gainCount} 周 · ${maxG}</span>
+          <span class="badge badge-green">下跌 ${rankData.lossCount} 周 · ${maxL}</span>
+        `;
+
+        // Filter records of this fund respecting optional date range if desired, while rank is always across ALL recorded weeks
+        let rows = getFilteredRecords().filter(
+          r => r.fundName === state.navFund && r.weeklyReturn !== null && Number.isFinite(r.weeklyReturn)
+        );
+
+        if (state.rankViewMode === 'gain') {
+          rows = rows.filter(r => r.weeklyReturn > 0).sort((a, b) => b.weeklyReturn - a.weeklyReturn);
+        } else if (state.rankViewMode === 'loss') {
+          rows = rows.filter(r => r.weeklyReturn < 0).sort((a, b) => a.weeklyReturn - b.weeklyReturn);
+        } else {
+          rows = rows.sort((a, b) => b.weekStart.localeCompare(a.weekStart));
+        }
+
+        if (rows.length === 0) {
+          const emptyMsg = state.rankViewMode === 'gain'
+            ? '当前日期范围内暂无上涨周'
+            : (state.rankViewMode === 'loss' ? '当前日期范围内暂无下跌周' : '当前日期范围内暂无周涨跌幅记录');
+          listEl.innerHTML = `<div class="chart-empty" style="height:90px;">${emptyMsg}</div>`;
+          return;
+        }
+
+        listEl.innerHTML = rows.map(r => {
+          const info = rankData.byWeek.get(r.weekStart);
+          return `
+            <div class="week-row">
+              <div class="week-row-left">
+                <div class="week-row-name">
+                  <span>${formatWeekRange(r.weekStart)}</span>
+                </div>
+                <div class="week-row-sub">${renderRankBadgeHtml(info, true)}</div>
+              </div>
+              <div class="week-row-right">
+                <div class="metric-stack">
+                  <div class="m-main ${valClass(r.weeklyReturn)}">${fmtPct(r.weeklyReturn, true)}</div>
+                  <div class="m-sub ${valClass(r.holdingReturn)}">持 ${fmtPct(r.holdingReturn, true)}</div>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-edit-btn="${escapeHtml(r.id)}">编辑</button>
+              </div>
+            </div>
+          `;
+        }).join('');
       }
 
       // ==================== TAB 4: Rename & Backup ====================
@@ -2677,6 +2853,18 @@
         document.getElementById('btnCloseNavInspector').addEventListener('click', () => {
           state.navSelectedWeek = null;
           renderNavTab();
+        });
+        document.getElementById('btnRankViewTime').addEventListener('click', () => {
+          state.rankViewMode = 'time';
+          renderSingleFundRankCard();
+        });
+        document.getElementById('btnRankViewGain').addEventListener('click', () => {
+          state.rankViewMode = 'gain';
+          renderSingleFundRankCard();
+        });
+        document.getElementById('btnRankViewLoss').addEventListener('click', () => {
+          state.rankViewMode = 'loss';
+          renderSingleFundRankCard();
         });
 
         // Manage Tab: Unified Rename
